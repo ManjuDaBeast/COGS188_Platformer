@@ -10,6 +10,8 @@ Phases (run in order; each writes JSON to experiments/final_results/):
             advance: highest mean validation completion over all three tiers.
   heldout   Held-out seeds 2200-2249 at easy/medium/hard for every method.
   ood       OOD seeds 2250-2299, medium tier, standard vs moving_heavy layout.
+  weighted  Weighted A* (w = 1, 1.5, 2, 3, 5): w chosen on validation, all run on held-out.
+  goal_distance  UCS vs greedy vs A* vs weighted A* with the goal 2-10 units away.
 
 Usage:
     python -m scripts.run_final_experiments            # all phases
@@ -118,6 +120,9 @@ def make_policy(method: str, seed: int):
         return UCBPolicy()  # fresh bandit for every episode (online, state-free)
     if method.startswith("graph_"):
         return PlatformSearchPolicy(method[len("graph_"):])
+    if method.startswith("sim_wastar_"):  # e.g. sim_wastar_2.0 -> weighted A* with w = 2.0
+        weight = float(method[len("sim_wastar_"):])
+        return SimulatorSearchPolicy("astar", expansion_limit=SIM_EXPANSION_LIMIT, weight=weight)
     if method.startswith("sim_"):
         return SimulatorSearchPolicy(method[len("sim_"):], expansion_limit=SIM_EXPANSION_LIMIT)
     raise ValueError(method)
@@ -137,7 +142,7 @@ def _method_job(args: tuple) -> list[dict]:
     rows = []
     for seed in seeds:
         row = run_episode(env, make_policy(method, seed), seed)
-        row.update(method=method, track=TRACKS[method], legacy_collision=legacy)
+        row.update(method=method, track=TRACKS.get(method, "planning_simulator"), legacy_collision=legacy)
         rows.append(row)
     return rows
 
@@ -324,9 +329,77 @@ def phase_ood(workers: int) -> None:
     _write("ood.json", rows)
 
 
+WASTAR_WEIGHTS = (1.0, 1.5, 2.0, 3.0, 5.0)
+
+
+def phase_weighted(workers: int) -> None:
+    """Weighted A*: choose w on validation seeds, then run every w on held-out seeds.
+
+    w = 1.0 is ordinary A* and is kept as the reference.
+    Selection rule (fixed in advance): highest mean validation completion over
+    the three tiers among w > 1; ties -> shorter mean plan.
+    """
+    rows = []
+    for phase, seeds in (("validation", VALIDATION_SEEDS), ("heldout", HELDOUT_SEEDS)):
+        jobs = [
+            (f"sim_wastar_{w}", tier, "standard", seeds[i : i + 10], False)
+            for w in WASTAR_WEIGHTS
+            for tier in TIERS
+            for i in range(0, len(seeds), 10)
+        ]
+        for row in _parallel(_method_job, jobs, workers):
+            row["phase"] = phase
+            row["weight"] = float(row["method"][len("sim_wastar_"):])
+            rows.append(row)
+        if phase == "validation":
+            scores = {}
+            for w in WASTAR_WEIGHTS[1:]:
+                val = [r for r in rows if r["weight"] == w]
+                solved = [r["steps"] for r in val if r["completed"]]
+                scores[w] = (np.mean([r["completed"] for r in val]), -np.mean(solved) if solved else 0)
+            best = max(scores, key=lambda w: scores[w])
+            _write("weighted_config.json", {
+                "selected_weight": best,
+                "validation_completion": float(scores[best][0]),
+                "selection_rule": "max mean validation completion over 3 tiers among w > 1; ties -> shorter plans",
+                "weights_tried": list(WASTAR_WEIGHTS),
+                "expansion_limit": SIM_EXPANSION_LIMIT,
+            })
+    _write("weighted_astar.json", rows)
+
+
+GOAL_DISTANCES = (2, 4, 6, 8, 10)
+GOAL_DISTANCE_METHODS = (("ucs", 1.0), ("greedy", 1.0), ("astar", 1.0), ("astar", 1.5))
+
+
+def _goal_distance_job(seed: int) -> list[dict]:
+    from platformer.sim_search import simulator_search
+
+    env = PlatformerEnv(difficulty="easy")
+    rows = []
+    for distance in GOAL_DISTANCES:
+        for method, weight in GOAL_DISTANCE_METHODS:
+            env.reset(seed=seed)
+            env.goal_x = env.x + distance  # move the goal close to the start
+            result = simulator_search(env, method, expansion_limit=50_000, weight=weight)
+            rows.append({"seed": seed, "distance": distance, "method": method, "weight": weight,
+                         "solved": result.solved, "expanded": result.expanded,
+                         "plan_steps": result.plan_steps if result.solved else None})
+    return rows
+
+
+def phase_goal_distance(workers: int) -> None:
+    """UCS cannot finish full levels, so compare all four searches on short goals.
+
+    Easy held-out levels 2200-2219, goal moved 2-10 units from the start,
+    50,000-expansion budget.
+    """
+    _write("goal_distance.json", _parallel(_goal_distance_job, HELDOUT_SEEDS[:20], workers))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phase", choices=("audit", "validate", "heldout", "ood", "all"), default="all")
+    parser.add_argument("--phase", choices=("audit", "validate", "heldout", "ood", "weighted", "goal_distance", "all"), default="all")
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     args = parser.parse_args()
     phases = ("audit", "validate", "heldout", "ood") if args.phase == "all" else (args.phase,)
