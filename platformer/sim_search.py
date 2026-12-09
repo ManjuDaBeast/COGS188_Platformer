@@ -144,8 +144,14 @@ def simulator_search(
     method: SimSearchMethod,
     *,
     expansion_limit: int = 8_000,
+    weight: float = 1.0,
 ) -> SimSearchResult:
     """Search from the env's current state to level completion.
+
+    ``weight`` only affects A*: priority = g + weight * h. weight = 1 is
+    ordinary A*; weight > 1 is weighted A*, which trusts the heuristic more,
+    usually expanding fewer nodes in exchange for plans that may be up to
+    ``weight`` times longer than optimal.
 
     The env is restored to its starting snapshot before returning.
     """
@@ -153,6 +159,8 @@ def simulator_search(
         raise ValueError(f"unknown simulator search method: {method}")
     if expansion_limit <= 0:
         raise ValueError("expansion_limit must be positive")
+    if weight < 1.0:
+        raise ValueError("weight must be at least 1")
     started = time.perf_counter()
     root = snapshot(env)
     goal_x = env.goal_x
@@ -174,7 +182,7 @@ def simulator_search(
         if method == "greedy":
             return heuristic(x)
         if method == "astar":
-            return g + heuristic(x)
+            return g + weight * heuristic(x)
         return 0.0
 
     frontier: list = []
@@ -188,12 +196,20 @@ def simulator_search(
     expanded = generated = sim_steps = 0
     best_index, best_x = 0, env.x
     solution: int | None = None
+    # UCS and A* must test for the goal when a node is *popped*, not when it
+    # is generated; otherwise a cheaper goal path still in the frontier can be
+    # missed and the returned plan is not the cheapest one.
+    late_goal_test = method in ("ucs", "astar")
+    goal_nodes: set[int] = set()
 
     while (frontier or stack) and expanded < expansion_limit:
         if method == "dfs":
             index = stack.pop()
         else:
             _, _, index = heapq.heappop(frontier)
+        if index in goal_nodes:
+            solution = index
+            break
         state, _, _, _, g, depth = nodes[index]
         restore(env, state)
         key = state_key(env)
@@ -211,6 +227,13 @@ def simulator_search(
             if terminal:
                 if info is not None and info.get("completed"):
                     nodes.append((snapshot(env), index, macro_index, actions, child_g, depth + 1))
+                    if late_goal_test:
+                        goal_nodes.add(len(nodes) - 1)
+                        heapq.heappush(
+                            frontier,
+                            (priority(child_g, depth + 1, env.x), next(counter), len(nodes) - 1),
+                        )
+                        continue
                     solution = len(nodes) - 1
                     break
                 continue  # death or time limit: prune
@@ -270,16 +293,21 @@ class SimulatorSearchPolicy:
     found and then idles (no-op) until the episode ends.
     """
 
-    def __init__(self, method: SimSearchMethod, *, expansion_limit: int = 8_000) -> None:
+    def __init__(
+        self, method: SimSearchMethod, *, expansion_limit: int = 8_000, weight: float = 1.0
+    ) -> None:
         if method not in SIM_SEARCH_METHODS:
             raise ValueError(f"unknown simulator search method: {method}")
         self.method = method
         self.expansion_limit = expansion_limit
+        self.weight = weight
         self.result: SimSearchResult | None = None
         self._cursor = 0
 
     def prepare(self, env: PlatformerEnv) -> SimSearchResult:
-        self.result = simulator_search(env, self.method, expansion_limit=self.expansion_limit)
+        self.result = simulator_search(
+            env, self.method, expansion_limit=self.expansion_limit, weight=self.weight
+        )
         self._cursor = 0
         return self.result
 
