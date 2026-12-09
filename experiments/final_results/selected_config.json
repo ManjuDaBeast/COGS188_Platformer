@@ -1,0 +1,11 @@
+{
+ "features": "edge_threat",
+ "epsilon": 0.2,
+ "regime": "easy_trained",
+ "episodes": 1200,
+ "validation_mean_completion": 0.47777777777777775,
+ "selection_rule": "max mean validation completion over easy/medium/hard and 3 reps",
+ "gamma": 0.99,
+ "first_visit": true,
+ "frozen_at": "2026-12-09 11:29:19"
+}
