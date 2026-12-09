@@ -276,5 +276,28 @@ class AgentAndMetricsTests(unittest.TestCase):
         self.assertIn("Gems", page)
 
 
+class SimulatorSearchTests(unittest.TestCase):
+    def test_ucb_counts_every_action_once_before_exploiting(self) -> None:
+        policy = UCBPolicy()
+        for _ in range(8):
+            policy.act(np.zeros(42))
+            policy.observe(0.0)
+        np.testing.assert_array_equal(policy.counts, np.ones(8))
+        self.assertEqual(policy.total, 8)
+
+    def test_monte_carlo_feature_sets_and_fixed_training_seeds(self) -> None:
+        env = PlatformerEnv(difficulty="easy", max_episode_steps=60)
+        for features in MonteCarloControlPolicy.FEATURE_SETS:
+            policy = MonteCarloControlPolicy(
+                episodes=3, seed=1, features=features, training_seeds=[2000, 2001]
+            )
+            env.reset(seed=2100)
+            policy.prepare(env)
+            self.assertEqual(policy.training_episodes, 3)
+            self.assertGreater(len(policy.values), 0)
+        with self.assertRaises(ValueError):
+            MonteCarloControlPolicy(features="neural")
+
+
 if __name__ == "__main__":
     unittest.main()
