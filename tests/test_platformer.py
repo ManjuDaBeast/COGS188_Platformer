@@ -277,6 +277,57 @@ class AgentAndMetricsTests(unittest.TestCase):
 
 
 class SimulatorSearchTests(unittest.TestCase):
+    def test_snapshot_restore_reproduces_transitions(self) -> None:
+        from platformer.sim_search import restore, snapshot
+
+        env = PlatformerEnv(difficulty="medium")
+        env.reset(seed=2101)
+        for _ in range(7):
+            env.step(5)
+        state = snapshot(env)
+        first = [env.step(a)[0] for a in (2, 2, 5, 7)]
+        restore(env, state)
+        second = [env.step(a)[0] for a in (2, 2, 5, 7)]
+        for a, b in zip(first, second):
+            np.testing.assert_array_equal(a, b)
+
+    def test_planner_leaves_env_at_start_and_plan_replays(self) -> None:
+        from platformer.sim_search import SimulatorSearchPolicy
+
+        env = PlatformerEnv(difficulty="easy")
+        start, _ = env.reset(seed=2100)
+        policy = SimulatorSearchPolicy("astar", expansion_limit=3000)
+        result = policy.prepare(env)
+        np.testing.assert_array_equal(env._observation(), start)
+        self.assertTrue(result.solved)
+        observation = start
+        while True:
+            observation, _, terminated, truncated, info = env.step(policy.act(observation))
+            if terminated or truncated:
+                break
+        self.assertTrue(info["completed"])
+        self.assertEqual(env.elapsed_steps, result.plan_steps)
+
+    def test_expansion_budget_is_enforced(self) -> None:
+        from platformer.sim_search import simulator_search
+
+        env = PlatformerEnv(difficulty="hard")
+        env.reset(seed=2102)
+        for method in ("bfs", "ucs", "dfs", "greedy", "astar"):
+            result = simulator_search(env, method, expansion_limit=50)
+            self.assertLessEqual(result.expanded, 50)
+
+    def test_astar_plan_is_no_longer_than_greedy_plan(self) -> None:
+        from platformer.sim_search import simulator_search
+
+        env = PlatformerEnv(difficulty="easy")
+        env.reset(seed=2103)
+        astar = simulator_search(env, "astar", expansion_limit=5000)
+        greedy = simulator_search(env, "greedy", expansion_limit=5000)
+        self.assertTrue(astar.solved and greedy.solved)
+        self.assertLessEqual(astar.plan_steps, greedy.plan_steps)
+        self.assertGreaterEqual(astar.expanded, greedy.expanded)
+
     def test_ucb_counts_every_action_once_before_exploiting(self) -> None:
         policy = UCBPolicy()
         for _ in range(8):
