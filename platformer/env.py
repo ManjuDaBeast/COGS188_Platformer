@@ -119,8 +119,10 @@ class PlatformerEnv(gym.Env[np.ndarray, int]):
         layout_variant: str = "standard",
         hazards_enabled: bool = True,
         enemies_enabled: bool = True,
+        legacy_collision: bool = False,
     ) -> None:
         super().__init__()
+        self.legacy_collision = legacy_collision
         if level_platforms < 3:
             raise ValueError("level_platforms must be at least 3")
         if max_episode_steps <= 0:
@@ -371,15 +373,26 @@ class PlatformerEnv(gym.Env[np.ndarray, int]):
         old_y = self.y
         self.x += self.vx * dt
         self.y += self.vy * dt
+        previous_time = self._level_time
         self._level_time += dt
         self.elapsed_steps += 1
         self.on_ground = False
         if self.vy <= 0.0:
             for platform in self.platforms:
                 top = platform.height_at(self._level_time)
+                if self.legacy_collision:
+                    # Original check: exact float comparison against the
+                    # platform's *new* height. Lets the player fall through
+                    # static platforms (rounding) and rising moving platforms.
+                    was_above = old_y - 0.5 >= top
+                else:
+                    # Swept check: the player's feet were at or above the
+                    # platform top at the previous time step (with a small
+                    # tolerance for floating-point rounding).
+                    was_above = old_y - 0.5 >= platform.height_at(previous_time) - 1e-6
                 if (
                     platform.left - 0.3 <= self.x <= platform.right + 0.3
-                    and old_y - 0.5 >= top
+                    and was_above
                     and self.y - 0.5 <= top
                 ):
                     self.y = top + 0.5

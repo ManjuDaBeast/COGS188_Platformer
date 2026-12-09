@@ -110,6 +110,37 @@ class PlatformerEnvironmentTests(unittest.TestCase):
         self.assertTrue(info["died"])
         self.assertEqual(info["death_reason"], "fall")
 
+    def test_standing_still_on_any_platform_does_not_fall_through(self) -> None:
+        # Regression: an exact float comparison let the player fall through
+        # ~20% of static platforms and through rising moving platforms.
+        for difficulty in ("easy", "hard"):
+            env = PlatformerEnv(difficulty=difficulty, hazards_enabled=False, enemies_enabled=False)
+            for seed in range(2000, 2020):
+                env.reset(seed=seed)
+                for platform in env.platforms:
+                    env.reset(seed=seed)
+                    env.x = (platform.left + platform.right) / 2.0
+                    env.y = platform.height_at(0.0) + 0.5
+                    env.vx = env.vy = 0.0
+                    env.on_ground = True
+                    for _ in range(40):
+                        _, _, terminated, _, info = env.step(0)
+                        self.assertTrue(
+                            env.on_ground, f"fell through platform on seed {seed}"
+                        )
+                        self.assertFalse(terminated)
+
+    def test_legacy_collision_flag_reproduces_fall_through(self) -> None:
+        env = PlatformerEnv(difficulty="easy", legacy_collision=True)
+        env.reset(seed=2100)
+        platform = env.platforms[2]
+        env.x = (platform.left + platform.right) / 2.0
+        env.y = platform.y + 0.5
+        env.vx = env.vy = 0.0
+        env.on_ground = True
+        env.step(0)
+        self.assertFalse(env.on_ground)
+
     def test_observation_and_actions_match_declared_spaces(self) -> None:
         env = PlatformerEnv()
         observation, _ = env.reset(seed=5)
