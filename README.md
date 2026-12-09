@@ -71,6 +71,27 @@ Regenerate the complete gallery locally:
 python3 -m scripts.generate_lecture_replays
 ```
 
+## Final report and experiments
+
+The final report is [`FinalProject_Majumdar_Wylde_Samuel.ipynb`](./FinalProject_Majumdar_Wylde_Samuel.ipynb).
+It reads per-episode results from [`experiments/final_results/`](./experiments/final_results/).
+To regenerate them (about 5 minutes on 14 cores), run:
+
+```bash
+python3 -m pip install -r requirements.txt matplotlib pandas scipy
+python3 -m scripts.run_final_experiments            # audit, validate, heldout, ood
+```
+
+Seeds follow the proposal: training 2000-2099, validation 2100-2149,
+held-out 2200-2249 (all tiers), OOD 2250-2299 (medium, standard vs moving-heavy).
+The Monte Carlo setting is chosen on validation seeds and frozen in
+`selected_config.json` before the held-out phase runs.
+
+**Environment fix.** The landing check originally let the player fall through
+about 20% of static platforms (floating-point rounding) and through rising
+moving platforms. It now uses a swept check against the platform's previous
+height. `PlatformerEnv(legacy_collision=True)` restores the original behaviour.
+
 ## Proposal formats
 
 - [Markdown proposal](./PROJECT_PROPOSAL.md)
