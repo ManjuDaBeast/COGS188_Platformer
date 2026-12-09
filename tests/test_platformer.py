@@ -328,6 +328,54 @@ class SimulatorSearchTests(unittest.TestCase):
         self.assertLessEqual(astar.plan_steps, greedy.plan_steps)
         self.assertGreaterEqual(astar.expanded, greedy.expanded)
 
+    def test_ucs_finds_the_optimal_plan_but_expands_more_than_astar(self) -> None:
+        from platformer.sim_search import simulator_search
+
+        env = PlatformerEnv(difficulty="easy", hazards_enabled=False, enemies_enabled=False)
+        env.reset(seed=2101)
+        env.goal_x = env.x + 6.0  # close goal so UCS can finish quickly
+        ucs = simulator_search(env, "ucs", expansion_limit=20_000)
+        astar = simulator_search(env, "astar", expansion_limit=20_000)
+        self.assertTrue(ucs.solved and astar.solved)
+        self.assertEqual(ucs.plan_steps, astar.plan_steps)  # both optimal
+        self.assertGreater(ucs.expanded, astar.expanded)  # no heuristic -> more work
+
+    def test_greedy_plan_replays_to_the_goal(self) -> None:
+        from platformer.sim_search import SimulatorSearchPolicy
+
+        env = PlatformerEnv(difficulty="medium")
+        observation, _ = env.reset(seed=2104)
+        policy = SimulatorSearchPolicy("greedy", expansion_limit=8000)
+        result = policy.prepare(env)
+        while True:
+            observation, _, terminated, truncated, info = env.step(policy.act(observation))
+            if terminated or truncated:
+                break
+        self.assertEqual(result.solved, info["completed"])
+
+    def test_weighted_astar_weight_one_is_astar_and_weight_below_one_is_rejected(self) -> None:
+        from platformer.sim_search import simulator_search
+
+        env = PlatformerEnv(difficulty="easy")
+        env.reset(seed=2103)
+        plain = simulator_search(env, "astar", expansion_limit=5000)
+        weighted = simulator_search(env, "astar", expansion_limit=5000, weight=1.0)
+        self.assertEqual(plain.actions, weighted.actions)
+        with self.assertRaises(ValueError):
+            simulator_search(env, "astar", weight=0.5)
+
+    def test_weighted_astar_is_cheaper_and_within_weight_of_optimal(self) -> None:
+        from platformer.sim_search import simulator_search
+
+        env = PlatformerEnv(difficulty="easy")
+        env.reset(seed=2103)
+        optimal = simulator_search(env, "astar", expansion_limit=5000)
+        for weight in (1.5, 3.0):
+            weighted = simulator_search(env, "astar", expansion_limit=5000, weight=weight)
+            self.assertTrue(weighted.solved)
+            self.assertLessEqual(weighted.expanded, optimal.expanded)
+            self.assertLessEqual(weighted.plan_steps, weight * optimal.plan_steps)
+
     def test_ucb_counts_every_action_once_before_exploiting(self) -> None:
         policy = UCBPolicy()
         for _ in range(8):
